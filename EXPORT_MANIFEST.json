@@ -1,6 +1,6 @@
 {
   "generator": "scripts/export_public_pipeline.py",
-  "source_commit": "94537bbc485b47aeb9948d246f8bc195112847dd",
+  "source_commit": "4254a3111a194b925e89d63f01470f7777dfa76e",
   "repository": "raederhans/market-snap-shot",
   "files": {
     ".github/workflows/backfill.yml": "e635c1076d5e5096c89eb592b10f1deb8a6c99198994a4c0c7b849c1efbe53d4",
