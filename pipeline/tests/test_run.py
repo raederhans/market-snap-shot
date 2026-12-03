@@ -54,6 +54,8 @@ def read_snapshot(out):
 
 
 def test_successful_run_writes_snapshot_metadata_and_pointer(tmp_path, config, provider):
+    reference_count = len(config['etf_watchlist'])
+    expected_rows = 27 + reference_count
     meta = pipeline_run.run(tmp_path, now=NOW, config=config)
     call = provider['calls'][0]
     assert str(call['end']) == '2026-11-26' and str(call['start']) == '2025-05-26'   # 548 days back, end exclusive
@@ -65,9 +67,10 @@ def test_successful_run_writes_snapshot_metadata_and_pointer(tmp_path, config, p
     table = read_snapshot(tmp_path)
     published = [c for c in universe_rank.COLUMNS if c not in PRICE_LEVELS]
     assert list(table.reset_index().columns) == published and len(published) == len(universe_rank.COLUMNS) - 4
-    assert len(table) == 27 + 13 and (table.last_bar_date == DAY).all()
+    assert len(table) == expected_rows and (table.last_bar_date == DAY).all()
     assert (table[table.group == 'stock'].status == 'ranked').all()
     assert (table[table.group == 'etf'].status == 'reference').all()
+    assert set(table[table.group == 'etf'].index) == set(config['etf_watchlist'])
     stocks = table[table.group == 'stock'].sort_values('rs_strength_pct')
     assert stocks.rs_percentile.is_monotonic_increasing and stocks.rs_percentile.between(1, 99).all()
     assert stocks.rs_percentile.iloc[0] == 2 and stocks.rs_percentile.iloc[-1] == 98   # 100*.5/27, 100*26.5/27
@@ -77,10 +80,10 @@ def test_successful_run_writes_snapshot_metadata_and_pointer(tmp_path, config, p
     assert saved == meta and saved['trading_day'] == DAY and saved['sample_limit'] is None
     assert saved['schema_version'] == 2 and saved['columns'] == published and saved['excluded_columns'] == PRICE_LEVELS
     counts = saved['counts']
-    assert counts['directory_rows'] == 53 and counts['stocks_after_filter'] == 27 and counts['requested'] == 40
-    assert counts['fetched'] == 40 and counts['no_data'] == 0 and counts['fetch_success_ratio'] == 1.0
+    assert counts['directory_rows'] == 53 and counts['stocks_after_filter'] == 27 and counts['requested'] == expected_rows
+    assert counts['fetched'] == expected_rows and counts['no_data'] == 0 and counts['fetch_success_ratio'] == 1.0
     assert counts['directory_excluded']['warrant'] == 3 and counts['directory_excluded']['etf'] == 2
-    assert counts['rows_by_group_and_status'] == {'stock': {'ranked': 27}, 'etf': {'reference': 13}}
+    assert counts['rows_by_group_and_status'] == {'stock': {'ranked': 27}, 'etf': {'reference': reference_count}}
     assert saved['config'] == config and saved['rules_version'] == universe_rank.VERSION
     assert saved['symbol_directory']['file_creation_time'] == '1125202621:34'
     pointer = json.loads((tmp_path / 'latest.json').read_text())
@@ -124,7 +127,8 @@ def test_stale_invalid_and_missing_symbols_are_reported_not_ranked(tmp_path, con
     assert pd.isna(table.loc['MU', 'rs_strength_pct']) and pd.isna(table.loc['MU', 'rs_percentile'])
     assert 'NOW' not in table.index and 'UBER' not in table.index
     assert meta['failed_symbols'] == {'no_data': ['UBER'], 'invalid_bars': {'NOW': 'OHLC price consistency violated'}}
-    assert meta['counts']['fetched'] == 39 and meta['counts']['invalid_bars'] == 1 and meta['counts']['snapshot_rows'] == 38
+    expected_rows = 27 + len(config['etf_watchlist'])
+    assert meta['counts']['fetched'] == expected_rows - 1 and meta['counts']['invalid_bars'] == 1 and meta['counts']['snapshot_rows'] == expected_rows - 2
     assert meta['counts']['rows_by_group_and_status']['stock'] == {'ranked': 24, 'stale': 1}
 
 
@@ -149,13 +153,15 @@ def thin(names, start, end, **settings):
 @pytest.mark.parametrize('fetch,message', [
     (drop('SPY'), 'benchmark SPY was not fetched'),
     (lagging('SPY'), 'benchmark SPY last bar 2026-11-24'),
-    (drop('AAPL', 'MSFT', 'NVDA'), 'only 37 of 40 requested symbols'),          # 92.5% < 95%
-    (lagging('AAPL', 'MSFT', 'NVDA'), '3 of 40 symbols lack the latest session'),  # 7.5% > 5%
+    (drop('AAPL', 'MSFT', 'NVDA'), 'only {fetched} of {requested} requested symbols'),
+    (lagging('AAPL', 'MSFT', 'NVDA'), '3 of {requested} symbols lack the latest session'),
     (thin, 'only 1 ranked stocks'),
     (lambda names, start, end, **settings: {}, 'benchmark SPY was not fetched'),
 ])
 def test_every_gate_failure_publishes_nothing(tmp_path, config, provider, fetch, message):
     provider['fetch'] = fetch
+    requested = 27 + len(config['etf_watchlist'])
+    message = message.format(fetched=requested - 3, requested=requested)
     with pytest.raises(IntegrityError, match=message):
         pipeline_run.run(tmp_path, now=NOW, config=config)
     assert list(tmp_path.iterdir()) == []
@@ -213,7 +219,7 @@ def test_limit_samples_stocks_but_always_keeps_the_watchlist(tmp_path, config, p
     meta = pipeline_run.run(tmp_path, now=NOW, config=config, limit=9)
     requested = provider['calls'][0]['symbols']
     assert meta['sample_limit'] == 9 and meta['counts']['stocks_requested'] == 9 and meta['counts']['stocks_after_filter'] == 27
-    assert len(requested) == 9 + 13 and set(config['etf_watchlist']) <= set(requested)
+    assert len(requested) == 9 + len(config['etf_watchlist']) and set(config['etf_watchlist']) <= set(requested)
     assert pipeline_run.sample(list('abcdefghij'), 3) == ['a', 'd', 'g'] and pipeline_run.sample(['a'], 5) == ['a']
 
 

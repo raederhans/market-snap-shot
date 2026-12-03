@@ -222,7 +222,7 @@ def test_end_to_end_with_the_snapshot_job_over_six_sessions(tmp_path, monkeypatc
     symbols = sorted(pd.read_csv(data / 'snapshots/2026/2026-11-19.csv.gz', keep_default_na=False).symbol)
     spy, aapl = (100 * ((1 + symbols.index(s) / 100) ** (5 / 252) - 1) for s in ('SPY', 'AAPL'))
     outcome = pd.read_csv(data / 'outcomes/2026/2026-11-19_h05.csv.gz', keep_default_na=False).set_index('symbol')
-    assert len(outcome) == 40 and (outcome.outcome_status == 'ok').all()
+    assert set(outcome.index) == set(symbols) and (outcome.outcome_status == 'ok').all()
     assert float(outcome.loc['AAPL', 'forward_return_pct']) == pytest.approx(aapl, abs=1e-4)
     assert float(outcome.loc['AAPL', 'forward_excess_pct']) == pytest.approx(aapl - spy, abs=1e-4)
     assert float(rows[1]['benchmark_return_pct']) == pytest.approx(spy, abs=1e-4)
@@ -230,7 +230,7 @@ def test_end_to_end_with_the_snapshot_job_over_six_sessions(tmp_path, monkeypatc
     assert one['evaluated_days'] == 5 and one['non_overlapping_periods'] == 5 and five['evaluated_days'] == 1
     assert one['sample_status'] == five['sample_status'] == 'insufficient_sample'
     assert one['metrics']['rank_ic']['verdict'] == 'insufficient_sample' and one['metrics']['rank_ic']['daily_positive_share'] == 1.0
-    assert document['record_start'] == '2026-11-19' and document['snapshot_rules_versions'] == ['1.0.0']
+    assert document['record_start'] == '2026-11-19' and document['snapshot_rules_versions'] == ['1.1.0']
     assert sorted(p.name for p in (data / 'outcomes/2026').iterdir()) == [
         '2026-11-19_h01.csv.gz', '2026-11-19_h05.csv.gz', '2026-11-20_h01.csv.gz', '2026-11-23_h01.csv.gz',
         '2026-11-24_h01.csv.gz', '2026-11-25_h01.csv.gz']

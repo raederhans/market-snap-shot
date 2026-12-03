@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 from .core import require_ohlcv, finite_or_none, DataQualityError
 
-VERSION = '0.2.0'
-NAMES = {'technical_features', 'pattern_scan', 'stage_analysis', 'trend_template', 'vcp_analysis', 'technical_intelligence'}
+VERSION = '0.3.0'
+NAMES = {'technical_features', 'pattern_scan', 'stage_analysis', 'trend_template', 'vcp_analysis', 'technical_intelligence', 'multi_horizon_assessment'}
 
 
 def _f(x): return finite_or_none(x)
@@ -31,9 +31,15 @@ def wilder(s, n=14):
     return pd.Series(out,index=s.index)
 
 
+def true_range(d):
+    """Daily true range; the first bar falls back to high-low. Shared with horizon_assessment."""
+    c,h,l=d.close,d.high,d.low
+    return pd.concat([h-l,(h-c.shift()).abs(),(l-c.shift()).abs()],axis=1).max(axis=1)
+
+
 def feature_series(d):
     c,h,l,v=d.close,d.high,d.low,d.volume
-    tr=pd.concat([h-l,(h-c.shift()).abs(),(l-c.shift()).abs()],axis=1).max(axis=1)
+    tr=true_range(d)
     atr=wilder(tr); up=h.diff(); down=-l.diff()
     pos=up.where((up>down)&(up>0),0.).where(up.notna()); neg=down.where((down>up)&(down>0),0.).where(down.notna())
     # DMI seed aligns with the first defined directional move; flat true range is unavailable.
@@ -109,6 +115,43 @@ def _rvol(d,i):
     return _ratio(d.volume.iloc[i],d.volume.iloc[i-20:i].mean())
 
 
+def _pattern_validity(d, state, events, start_i, window_bars, *, confirmed=False, observation_only=False):
+    """Separate the historical pattern direction from validity at this cutoff.
+
+    A completed monitoring window does not establish that a pattern is still
+    active. No calendar expiry is guessed when the future bars are unavailable.
+    ``active`` only means the confirmed structure has survived the observed
+    monitoring window so far; it is not a directional return forecast.
+    """
+    last_i=len(d)-1; end_i=start_i+window_bars
+    end_at=_iso(d.index[end_i]) if end_i<=last_i else None
+    terminal_failure=state in {'invalidated','failed_breakout','failed_unconfirmed_break'}
+    invalidated_at=None
+    if terminal_failure:
+        invalidated_at=next((e['at'] for e in reversed(events) if e['state']==state),None)
+        validity='invalidated'
+    elif last_i>=end_i:
+        state='monitoring_window_complete' if confirmed else 'expired'
+        validity='monitoring_complete' if confirmed else 'expired'
+        events.append({'state':state,'at':end_at})
+    elif observation_only:
+        validity='observation_only'
+    else:
+        # In the window without volume confirmation; a range break is confirmed only on its break bar, never later.
+        validity='active' if confirmed else 'active_unconfirmed'
+    expired_at=end_at if validity=='expired' else None
+    monitoring_completed_at=end_at if validity=='monitoring_complete' else None
+    return {'state':state,'events':events,'direction_scope':'historical_pattern',
+            'evaluated_at':_iso(d.index[-1]),'current_validity':validity,
+            'invalidated_at':invalidated_at,'expired_at':expired_at,
+            'monitoring_completed_at':monitoring_completed_at,
+            'validity_window':{'basis':'completed_input_bars','starts_at':_iso(d.index[start_i]),
+                               'window_bars':window_bars,'elapsed_bars':last_i-start_i,
+                               'remaining_bars':0 if terminal_failure else max(0,end_i-last_i),
+                               'ends_at':end_at,
+                               'monitoring_ended_at':invalidated_at or expired_at or monitoring_completed_at}}
+
+
 def lifecycle(d, ready_i, trigger, invalidation, bullish, *, min_rvol=1.5, expiry=30):
     """Evaluate after the last structural pivot is known. No same-bar assumed fills."""
     sign=1 if bullish else -1; events=[]; state='ready'; confirmed=None; weak=None
@@ -116,9 +159,9 @@ def lifecycle(d, ready_i, trigger, invalidation, bullish, *, min_rvol=1.5, expir
         state='already_beyond_trigger_at_readiness'; weak=ready_i
     for i in range(ready_i+1,len(d)):
         if confirmed is None and i>ready_i+expiry:
-            state='expired'; break
+            break
         if confirmed is not None and i>confirmed+expiry:
-            state='monitoring_window_complete'; break
+            break
         c=float(d.close.iloc[i]); prev=float(d.close.iloc[i-1]); vol=_rvol(d,i)
         if sign*(c-invalidation)<0:
             state='invalidated'; events.append({'state':state,'at':_iso(d.index[i]),'price':c});break
@@ -134,7 +177,42 @@ def lifecycle(d, ready_i, trigger, invalidation, bullish, *, min_rvol=1.5, expir
             state='failed_breakout'; events.append({'state':state,'at':_iso(d.index[i]),'price':c}); break
         elif confirmed is not None and i-confirmed>=3 and state=='confirmed':
             state='follow_through';events.append({'state':state,'at':_iso(d.index[i]),'price':c})
-    return {'state':state,'events':events,'known_at':_iso(d.index[ready_i]),'confirmed_at':None if confirmed is None else _iso(d.index[confirmed]),'trigger':float(trigger),'invalidation':float(invalidation),'volume_threshold':min_rvol,'expiry_bars':expiry}
+    validity=_pattern_validity(d,state,events,ready_i if confirmed is None else confirmed,expiry,confirmed=confirmed is not None)
+    return {**validity,'known_at':_iso(d.index[ready_i]),'confirmed_at':None if confirmed is None else _iso(d.index[confirmed]),'trigger':float(trigger),'invalidation':float(invalidation),'volume_threshold':min_rvol,'expiry_bars':expiry}
+
+
+def _range_lifecycle(d, i, level, bullish, confirmed, *, window=10):
+    """Monitor every subsequent bar, including bars after a successful retest."""
+    sign=1 if bullish else -1
+    state='confirmed' if confirmed else 'price_break_unconfirmed'
+    events=[{'state':state,'at':_iso(d.index[i])}]
+    for k in range(i+1,min(i+window+1,len(d))):
+        close=float(d.close.iloc[k])
+        if sign*(close-level)<0:
+            state='failed_breakout' if confirmed else 'failed_unconfirmed_break'
+            events.append({'state':state,'at':_iso(d.index[k]),'price':close})
+            break
+        ex=float(d.low.iloc[k] if bullish else d.high.iloc[k])
+        if confirmed and state!='retest_held' and abs(ex-level)<=.01*level and sign*(close-level)>0:
+            state='retest_held'
+            events.append({'state':state,'at':_iso(d.index[k]),'price':close})
+            # A retest is a historical event, not an end to validity monitoring.
+    return {**_pattern_validity(d,state,events,i,window,confirmed=confirmed),
+            'confirmed_at':_iso(d.index[i]) if confirmed else None,'expiry_bars':window}
+
+
+def _false_break_lifecycle(d, i, extreme, attempted_bullish, *, window=10):
+    """A false break is an observation, never an automatically active signal."""
+    sign=1 if attempted_bullish else -1
+    state='observed';events=[{'state':state,'at':_iso(d.index[i])}]
+    for k in range(i+1,min(i+window+1,len(d))):
+        close=float(d.close.iloc[k])
+        if sign*(close-extreme)>0:
+            state='invalidated'
+            events.append({'state':state,'at':_iso(d.index[k]),'price':close})
+            break
+    return {**_pattern_validity(d,state,events,i,window,observation_only=True),
+            'confirmed_at':None,'expiry_bars':window}
 
 
 def _pattern(d, kind, points, trigger, invalidation, bullish, **extra):
@@ -174,15 +252,10 @@ def patterns(d, width=3):
         for bullish,level,extreme in ((True,hi,float(d.high.iloc[i])),(False,lo,float(d.low.iloc[i]))):
             sign=1 if bullish else -1
             if sign*(extreme-level)>0 and sign*(c-level)<=0:
-                out.append({'pattern':'false_break_up' if bullish else 'false_break_down','direction':'bearish' if bullish else 'bullish','state':'observed','known_at':_iso(d.index[i]),'trigger':level,'invalidation':extreme,'relative_volume':vol,'anchors':[],'events':[]})
+                out.append({'pattern':'false_break_up' if bullish else 'false_break_down','direction':'bearish' if bullish else 'bullish','known_at':_iso(d.index[i]),'trigger':level,'invalidation':extreme,'relative_volume':vol,'anchors':[],**_false_break_lifecycle(d,i,extreme,bullish)})
             elif sign*(c-level)>0 and sign*(prev-level)<=0:
-                state='confirmed' if vol is not None and vol>=1.5 else 'price_break_unconfirmed'; events=[{'state':state,'at':_iso(d.index[i])}]
-                if state=='confirmed':
-                    for k in range(i+1,min(i+11,len(d))):
-                        close=float(d.close.iloc[k]); ex=float(d.low.iloc[k] if bullish else d.high.iloc[k])
-                        if sign*(close-level)<0:state='failed_breakout';events.append({'state':state,'at':_iso(d.index[k])});break
-                        if abs(ex-level)<=.01*level and sign*(close-level)>0:state='retest_held';events.append({'state':state,'at':_iso(d.index[k])});break
-                out.append({'pattern':'range_breakout' if bullish else 'range_breakdown','direction':'bullish' if bullish else 'bearish','state':state,'known_at':_iso(d.index[i]),'trigger':level,'invalidation':level,'relative_volume':vol,'anchors':[],'events':events})
+                confirmed=vol is not None and vol>=1.5
+                out.append({'pattern':'range_breakout' if bullish else 'range_breakdown','direction':'bullish' if bullish else 'bearish','known_at':_iso(d.index[i]),'trigger':level,'invalidation':level,'relative_volume':vol,'anchors':[],**_range_lifecycle(d,i,level,bullish,confirmed)})
     return sorted(out,key=lambda x:x['known_at'],reverse=True)[:20]
 
 
@@ -285,6 +358,8 @@ def analyze(d, provenance, quality, *, sections=('features','patterns','stage','
     if quality.get('status')!='complete' or not quality.get('last_bar_is_latest_expected') or quality.get('observed_bars')!=len(d):
         out['status']='unavailable_incomplete_history';return out
     if benchmark is not None:
+        from .market_data_router import same_basis
+        if benchmark_provenance and not same_basis(provenance,benchmark_provenance):raise DataQualityError('benchmark source basis mismatch')
         benchmark=require_ohlcv(benchmark)
         if not benchmark_provenance or any(benchmark_provenance.get(k)!=provenance.get(k) for k in ('interval','session','adjustment','currency','cutoff_at')) or benchmark.index[-1]!=d.index[-1]:raise DataQualityError('benchmark provenance mismatch')
         out['benchmark_provenance']=benchmark_provenance
@@ -298,7 +373,8 @@ def analyze(d, provenance, quality, *, sections=('features','patterns','stage','
 
 def intelligence_tools(tool,sym):
     daily={'symbol':sym,'benchmark':sym,'lookback_days':{'type':'integer','minimum':365,'maximum':1250,'default':750}}
-    desc={'technical_features':'Daily ADX, DMI, ATR rank, RVOL, OBV, CMF, Bollinger width, NR4/7 and matched benchmark strength.','pattern_scan':'Causal double top/bottom, head and shoulders, range break, false break and retest candidates with lifecycle and chart overlay.','stage_analysis':'Heuristic Weinstein-inspired completed-week stage analysis.','trend_template':'Minervini-inspired trend template; proprietary RS unknown, benchmark relative return separate.','vcp_analysis':'Heuristic volume and volatility contraction candidates with explicit breakout/invalidation.','technical_intelligence':'Combined research snapshot: features, patterns, stage, trend template, VCP and portable read-only chart overlay.'}
+    desc={'technical_features':'Daily ADX, DMI, ATR rank, RVOL, OBV, CMF, Bollinger width, NR4/7 and matched benchmark strength.','pattern_scan':'Causal double top/bottom, head and shoulders, range break, false break and retest candidates with lifecycle, current validity and chart overlay.','stage_analysis':'Heuristic Weinstein-inspired completed-week stage analysis.','trend_template':'Minervini-inspired trend template; proprietary RS unknown, benchmark relative return separate.','vcp_analysis':'Heuristic volume and volatility contraction candidates with explicit breakout/invalidation.','technical_intelligence':'Combined research snapshot: features, patterns with current validity, completed-week stage, trend template, VCP, independent short/medium/long assessments and portable read-only chart overlay.','multi_horizon_assessment':'Independent short (5-20 sessions), medium (21-63) and long (64-504) technical assessments from one completed daily history, with supporting/contrary evidence, unknowns and explicit cross-horizon conflicts. Holding ranges are research defaults, not historical lookback windows or validated forecasts. Long-term investment conclusions still require separate fundamentals and valuation. Benchmark defaults to SPY.'}
+    requested_horizon={'enum':['short','medium','long'],'description':'Optional primary holding horizon. All three assessments are still returned unchanged; omit for a balanced overview. Never infer this preference from portfolio losses.'}
     # Normalized chart context is explicitly host-supplied, not a claimed vendor fetch.
     chart_context={'type':'object','additionalProperties':False,'properties':{
         'status':{'enum':['ok','blocked','error','unavailable']},'reason':{'type':'string','maxLength':120},
@@ -308,27 +384,95 @@ def intelligence_tools(tool,sym):
         'bar_end':{'type':'string'},'close':{'type':'number','exclusiveMinimum':0},
         'chart_index':{'type':'integer','minimum':0,'maximum':15},
         'chart_time_by_bar_end_ms':{'type':'object','maxProperties':100,'additionalProperties':{'type':'integer','minimum':100000000000}}},'required':['status']}
-    return [tool(name,desc[name]+' Experimental; no trade execution or forecast probability.',{**daily,'chart_context':chart_context} if name=='technical_intelligence' else daily,['symbol']) for name in sorted(NAMES)]
+    specs=[]
+    for name in sorted(NAMES):
+        props=dict(daily)
+        if name in ('technical_intelligence','multi_horizon_assessment'):
+            props['requested_horizon']=requested_horizon
+        if name=='technical_intelligence':
+            props['chart_context']=chart_context
+        if name=='multi_horizon_assessment':
+            props['benchmark']={**sym,'default':'SPY'}
+            # 400 calendar days give the long profile its 253 completed bars; other tools keep 365.
+            props['lookback_days']={**daily['lookback_days'],'minimum':400}
+        specs.append(tool(name,desc[name]+' Experimental; no trade execution or forecast probability.',props,['symbol']))
+    return specs
+
+
+def _swing_context(symbol):
+    """Earnings candidates and snapshot ranks for the short/medium cards. A failure stays an
+    explicit unavailable status with its error type; no value is ever filled in."""
+    # DataQualityError is a ValueError and SourceError/SnapshotError a RuntimeError; ImportError
+    # covers the offline packaged mirror, which does not ship the snapshot modules.
+    errors=(DataQualityError,ValueError,RuntimeError,OSError,KeyError,ImportError)
+    try:
+        from . import equity_market
+        catalysts=equity_market.fetch_market_context(symbol,include_calendar=True)['earnings_calendar']
+    except errors as e:catalysts={'status':'unavailable','reason':type(e).__name__}
+    try:
+        from . import market_snapshot
+        res=market_snapshot.lookup([symbol]);row=res['results'][0]['row'];head=res['snapshot']
+        cross={'status':'found' if row else 'not_in_snapshot','snapshot_trading_day':head.get('trading_day'),
+               'freshness':{k:head.get(k) for k in ('freshness','sessions_behind','last_completed_session')},'row':row}
+    except errors as e:cross={'status':'unavailable','reason':type(e).__name__}
+    return catalysts,cross
 
 
 def invoke_intelligence(name,args):
-    from .technical import fetch_bars, snapshot
+    from .technical import fetch_bars, snapshot, fetch_matching_benchmark
     now=pd.Timestamp.now(tz='UTC'); days=args.get('lookback_days',750)
-    d,p,q=fetch_bars(args['symbol'],'1d',days,now=now); b=bp=None; warning=None
-    if args.get('benchmark'):
+    d,p,q=fetch_bars(args['symbol'],'1d',days,now=now); b=bp=bq=None; warning=benchmark_failure=None
+    benchmark_symbol=args.get('benchmark','SPY' if name=='multi_horizon_assessment' else None)
+    hb=None  # benchmark offered to the horizon assessment, which validates its own contiguous tail
+    if benchmark_symbol and benchmark_symbol.upper()==args['symbol'].upper():
+        b,bp,bq=d,p,q
+    elif benchmark_symbol:
         try:
-            candidate,provenance,bq=fetch_bars(args['benchmark'],'1d',days,now=now)
-            if bq.get('status')=='complete' and bq.get('last_bar_is_latest_expected') and candidate.index[-1]==d.index[-1]:b,bp=candidate,provenance
-            else:warning='Benchmark incomplete or misaligned; relative strength unavailable.'
-        except (DataQualityError,ValueError,RuntimeError):warning='Benchmark unavailable; relative strength unavailable.'
-    mapping={'technical_features':('features',),'pattern_scan':('patterns',),'stage_analysis':('stage',),'trend_template':('template',),'vcp_analysis':('vcp',),'technical_intelligence':('features','patterns','stage','template','vcp')}
+            candidate,provenance,candidate_quality=fetch_matching_benchmark(benchmark_symbol,days,now,p)
+            hb=(candidate,provenance,candidate_quality)
+            compatible=all(provenance.get(k)==p.get(k) for k in ('interval','session','adjustment','currency','cutoff_at'))
+            if candidate_quality.get('status')=='complete' and candidate_quality.get('last_bar_is_latest_expected') and candidate_quality.get('observed_bars')==len(candidate) and candidate.index[-1]==d.index[-1] and compatible:
+                b,bp,bq=candidate,provenance,candidate_quality
+            else:
+                warning='Benchmark incomplete or misaligned; relative strength unavailable.'
+                benchmark_failure='incomplete_or_misaligned'
+        except (DataQualityError,ValueError,RuntimeError) as exc:
+            # The matched-source adapter rejects an incompatible basis before
+            # returning its provenance; preserve that distinction from an outage.
+            mismatch=isinstance(exc,DataQualityError) and str(exc)=='asset and benchmark provider/adjustment basis differ'
+            warning='Benchmark incomplete or misaligned; relative strength unavailable.' if mismatch else 'Benchmark unavailable; relative strength unavailable.'
+            benchmark_failure='incomplete_or_misaligned' if mismatch else 'provider_unavailable'
+    mapping={'technical_features':('features',),'pattern_scan':('patterns',),'stage_analysis':('stage',),'trend_template':('template',),'vcp_analysis':('vcp',),'technical_intelligence':('features','patterns','stage','template','vcp'),'multi_horizon_assessment':('stage',)}
     out=analyze(d,p,q,sections=mapping[name],benchmark=b,benchmark_provenance=bp)
     if warning:out['benchmark_warning']=warning
+    if name in ('technical_intelligence','multi_horizon_assessment'):
+        from .horizon_assessment import assess_horizons
+        hb=(b,bp,bq) if b is not None else hb or (None,None,None)
+        catalysts,cross=_swing_context(args['symbol'])
+        out['horizon_assessment']=assess_horizons(d,p,q,benchmark=hb[0],benchmark_provenance=hb[1],benchmark_quality=hb[2],requested_horizon=args.get('requested_horizon'),catalysts=catalysts,cross_sectional=cross)
+        if benchmark_symbol:
+            out['horizon_assessment']['benchmark']['requested_symbol']=benchmark_symbol.upper()
+        if benchmark_failure and out['horizon_assessment']['benchmark']['status']!='matched':
+            out['horizon_assessment']['benchmark']['reason']=benchmark_failure
+        long=out['horizon_assessment']['horizons']['long']
+        if name=='technical_intelligence' and long['status']=='insufficient_history' and days<400:
+            long['lookback_hint']='request lookback_days >= 400 calendar days for the long profile'
+        if 'stage' in out['sections']:
+            out['horizon_assessment']['completed_week_context']=out['sections']['stage']
+            out['horizon_assessment']['completed_week_context_role']='Separate background evidence; not extra votes in the three daily technical rules.'
+            out['horizon_assessment']['horizons']['long']['weekly_context']={
+                'status':'provided_separately','result_path':'horizon_assessment.completed_week_context',
+                'reason':'Inspect the separately returned stage status; it does not change the daily direction rules.'}
     if name in ('technical_intelligence','technical_features') and out['status']=='experimental':
         # Reuse the existing canonical calculation on the very same completed bars.
         # No repeated source fetch; standard indicators keep their existing definitions.
         native=snapshot(d,p,q)
         out['standard_technicals']={'data':native['data'],'structure':native['structure'],'calculation_note':native.get('calculation_note')}
+    if (name in ('technical_intelligence','technical_features') and q.get('provisional_bars')
+            and q.get('last_bar_is_latest_expected') and q.get('missing_expected_bars')==0):
+        native=snapshot(d,p,q)
+        out['provisional_technicals']={'data':native['data'],'calculation_note':native.get('calculation_note'),
+            'status':'degraded','note':'Research-only metrics on explicitly provisional bars. Pattern, timing, relative-strength and trading signals remain blocked.'}
     if name=='technical_intelligence' and out['status']=='experimental' and b is not None:
         from .strategy_research import market_timing, MARKET_PROXIES
         if bp.get('symbol') in MARKET_PROXIES and bp.get('asset_type')=='ETF':

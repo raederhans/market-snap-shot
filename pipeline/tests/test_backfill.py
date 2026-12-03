@@ -59,13 +59,13 @@ def test_run_writes_the_daily_table_and_the_summary_and_nothing_else(tmp_path, c
     assert len(rows) == 2 * (49 + 46 + 38) and {row['tier'] for row in rows} == {'top_dollar_volume', 'eligible_pool'}
     first = per_horizon['5'][0]
     assert first['pool'] == str(STOCKS) and first['missing'] == '0' and first['year'] == '2025' and first['benchmark_trend'] == 'above'
-    assert first['rules_version'] == '1.0.0' and float(first['rank_ic']) == 1.0      # the k-th stock drifts k% a year
+    assert first['rules_version'] == '1.1.0' and float(first['rank_ic']) == 1.0      # the k-th stock drifts k% a year
     top = next(row for row in rows if row['tier'] == 'top_dollar_volume')
     assert top['pool'] == '10' and float(top['rs_q5_excess_pct']) > float(top['pool_excess_pct'])   # the ten fastest risers trade the most dollars
 
     assert document['record_type'] == 'backfill' and document['schema_version'] == 1 and document['primary_tier'] == 'top_dollar_volume'
     assert document['limitations'] == backfill_summary.LIMITATIONS and 'Survivorship' in document['limitations'][0]
-    assert document['rules_version'] == '1.0.0' and 'Yahoo' in document['provider'] and document['universe']['sample_limit'] is None
+    assert document['rules_version'] == '1.1.0' and 'Yahoo' in document['provider'] and document['universe']['sample_limit'] is None
     assert document['universe']['source'] == config['universe']['directory_url'] and document['universe']['stocks_after_filter'] == STOCKS
     assert document['data']['requested'] == 28 and document['data']['fetch_success_ratio'] == 1.0 and document['data']['stocks_with_bars'] == STOCKS
     assert document['parameters'] == {'backfill': config['backfill'], 'eligibility': config['eligibility'], 'validation': config['validation']}

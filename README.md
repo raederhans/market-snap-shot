@@ -31,7 +31,7 @@ table = pd.read_csv(base + pointer['snapshot'])        # gzip is detected from t
 leaders = table[(table.status == 'ranked') & (table.rs_percentile >= 90)]
 ```
 
-The workflow (`.github/workflows/daily-market-snapshot.yml`) runs on weekdays at 23:30 UTC, in this order: tests, build the snapshot, commit the snapshot, run the forward validation, commit its results. A scheduled run never replaces a trading day that is already published, so a market-holiday run leaves the snapshot alone; a manual run replaces it. When an integrity gate fails nothing is committed, and that day has no file. The validation runs only after the snapshot commit is pushed: if it fails, the run is marked failed and the snapshot is already safe.
+The workflow (`.github/workflows/daily-market-snapshot.yml`) runs on weekdays at 23:30 UTC, with a recovery run at 05:17 UTC Tuesday through Saturday, in this order: tests, build the snapshot, commit the snapshot, run the forward validation, commit its results. A scheduled run never replaces a trading day that is already published, so a market-holiday run leaves the snapshot alone; a manual run replaces it. When an integrity gate fails nothing is committed, and that day has no file. The validation runs only after the snapshot commit is pushed: if it fails, the run is marked failed and the snapshot is already safe.
 
 ## Columns (schema version 2)
 
@@ -62,6 +62,24 @@ An empty cell means unknown; `status` says why. Booleans are `true` / `false`. W
 | `tt_at_least_30pct_above_low` | Close at least 30% above the 52-week low. |
 | `tt_within_25pct_of_high` | Close within 25% of the 52-week high. |
 | `tt_rs_percentile_at_least_70` | `rs_percentile` is 70 or higher. |
+| `return_5d_pct`, `return_10d_pct`, `return_20d_pct`, `return_21d_pct`, `return_42d_pct` | Recent adjusted close returns over the exact number of sessions. |
+| `relative_20d_pct`, `relative_63d_pct` | Geometric excess return relative to the benchmark, percent. |
+| `drawdown_20d_pct`, `drawdown_63d_pct` | Latest close versus highest close in each window, nonpositive percent. |
+| `max_drawdown_20d_pct`, `max_drawdown_63d_pct` | Worst peak-to-subsequent-trough close return within each window, nonpositive percent. |
+| `drawdown_atr_63d` | Magnitude of 63-session drawdown divided by ATR percentage. |
+| `distance_sma20_pct`, `distance_sma50_pct` | Percentage distance above or below each moving average. |
+| `sma20_slope_10d_pct` | Percentage change of 20-session SMA over 10 sessions. |
+| `days_below_sma50` | Consecutive available closes below SMA50, capped by available history. |
+| `downside_capture_63d_pct`, `downside_days_63d` | Ratio of summed returns on benchmark-down days, in percent; requires at least ten such days and aggregate benchmark decline of 1%. Count of those days. |
+| `risk_adjusted_momentum_20d` | 20-session geometric excess return divided by daily excess-return standard deviation times square root of 20. |
+| `rs_5d_percentile`, `rs_10d_percentile`, `rs_20d_percentile`, `rs_21d_percentile`, `rs_42d_percentile`, `rs_63d_percentile` | Mid-rank return percentiles in the same ranked stock pool. |
+| `rs_short_score`, `rs_medium_score` | Weighted short (5/10/20) and medium (21/42/63) component percentiles. |
+| `rs_short_percentile`, `rs_medium_percentile` | Percentile of the corresponding weighted score. |
+| `rs_short_change_20d`, `rs_medium_change_20d` | Change versus a reconstructed 20-session-earlier pool, subject to present-universe survivorship and available-history bias. |
+| `momentum_balance_score` | Fixed experimental combination: 40% short, 40% medium, 20% legacy percentiles. |
+| `trend_damage_score`, `momentum_class` | Experimental damage checklist (0–100) and descriptive category; not a validated trade signal. |
+
+Recent momentum fields are additive in schema 2 from rules 1.1.0; earlier snapshots do not contain them. The forward and backfill tables below still validate legacy factors only. No new metric is established as predictive.
 
 A `stale` or `history_gaps` row has no features at all. An `insufficient_bars` row keeps what its history covers and leaves the rest empty; nothing is computed on a shortened window.
 

@@ -109,9 +109,11 @@ class CombinedToolIntegrationTests(unittest.TestCase):
         b=frame(np.linspace(100,130,300)); bp={**p,'symbol':'SPY','asset_type':'ETF'}
         stub=ModuleType('stock_research.technical')
         with patch.dict(sys.modules,{'stock_research.technical':stub}):
-            with patch.object(stub,'fetch_bars',create=True,side_effect=[(d,p,q),(b,bp,q)]) as fetch, patch.object(stub,'snapshot',create=True,return_value={'data':{'close':150},'structure':{},'calculation_note':'canonical'}) as snap:
+            # The swing context sources are mocked too: no network in tests.
+            with patch.object(stub,'fetch_bars',create=True,return_value=(d,p,q)) as fetch, patch.object(stub,'fetch_matching_benchmark',create=True,return_value=(b,bp,q)) as benchmark_fetch, patch.object(stub,'snapshot',create=True,return_value={'data':{'close':150},'structure':{},'calculation_note':'canonical'}) as snap, \
+                 patch('stock_research.equity_market.fetch_market_context',side_effect=DataQualityError('offline')), patch('stock_research.market_snapshot.lookup',side_effect=DataQualityError('offline')):
                 r=ti.invoke_intelligence('technical_intelligence',{'symbol':'MSFT','benchmark':'SPY'})
-                self.assertEqual(fetch.call_count,2);self.assertEqual(snap.call_count,1)
+                self.assertEqual(fetch.call_count,1);self.assertEqual(benchmark_fetch.call_count,1);self.assertEqual(snap.call_count,1)
                 self.assertEqual(r['standard_technicals']['data']['close'],150);self.assertIn('benchmark_market_timing',r)
 
 if __name__=='__main__':unittest.main()

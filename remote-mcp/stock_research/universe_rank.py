@@ -20,7 +20,7 @@ import numpy as np
 from .core import DataQualityError, finite_or_none
 from . import technical_intelligence as ti
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 RS_WEIGHTS = ((63, .4), (126, .2), (189, .2), (252, .2))
 BARS_FOR_RS = 253  # R252 needs the close 252 sessions before the latest one
 STOCK, ETF = 'stock', 'etf'
@@ -29,13 +29,26 @@ STOCK, ETF = 'stock', 'etf'
 RANKED, REFERENCE = 'ranked', 'reference'
 FEATURES = ('close', 'avg_dollar_volume_50d', 'atr14_pct', 'return_63d_pct', 'return_126d_pct',
             'return_189d_pct', 'return_252d_pct', 'rs_strength_pct', 'rs_vs_benchmark', 'momentum_12_1_pct')
+RECENT_WINDOWS = (5, 10, 20, 21, 42, 63)
+SHORT_WEIGHTS = ((5, .2), (10, .3), (20, .5))
+MEDIUM_WEIGHTS = ((21, .5), (42, .3), (63, .2))
+MOMENTUM_FEATURES = tuple(f'return_{n}d_pct' for n in RECENT_WINDOWS if n != 63) + (
+    'relative_20d_pct', 'relative_63d_pct', 'drawdown_20d_pct', 'drawdown_63d_pct',
+    'max_drawdown_20d_pct', 'max_drawdown_63d_pct', 'drawdown_atr_63d',
+    'distance_sma20_pct', 'distance_sma50_pct', 'sma20_slope_10d_pct',
+    'days_below_sma50', 'downside_capture_63d_pct', 'downside_days_63d',
+    'risk_adjusted_momentum_20d')
+MOMENTUM_RANKS = tuple(f'rs_{n}d_percentile' for n in RECENT_WINDOWS) + (
+    'rs_short_score', 'rs_medium_score', 'rs_short_percentile', 'rs_medium_percentile',
+    'rs_short_change_20d', 'rs_medium_change_20d', 'momentum_balance_score',
+    'trend_damage_score', 'momentum_class')
 TEMPLATE_FIELDS = ('sma50', 'sma150', 'sma200', 'distance_from_52w_high_pct', 'distance_from_52w_low_pct',
                    'trend_template_status', 'trend_template_passed')
 # The eight checks of technical_intelligence.template, in its order (a test keeps them in sync).
 TEMPLATE_CHECKS = ('above_150_and_200', '150_above_200', '200_rising_21_sessions', '50_above_150_and_200',
                    'above_50', 'at_least_30pct_above_low', 'within_25pct_of_high', 'rs_percentile_at_least_70')
 COLUMNS = (('symbol', 'group', 'status', 'last_bar_date', 'bars') + FEATURES + ('rs_percentile',)
-           + TEMPLATE_FIELDS + tuple('tt_' + name for name in TEMPLATE_CHECKS))
+           + TEMPLATE_FIELDS + tuple('tt_' + name for name in TEMPLATE_CHECKS) + MOMENTUM_FEATURES + MOMENTUM_RANKS)
 
 
 def trailing_return(close, n):
@@ -128,6 +141,124 @@ def _template_fields(d, rs_percentile):
     return out
 
 
+def recent_features(close, benchmark_close, atr_pct):
+    """All windows end at the completed session; drawdowns use adjusted closes."""
+    out = dict.fromkeys(MOMENTUM_FEATURES)
+    for n in RECENT_WINDOWS:
+        r = trailing_return(close, n)
+        if n != 63:
+            out[f'return_{n}d_pct'] = None if r is None else 100 * r
+    for n in (20, 63):
+        r, b = trailing_return(close, n), trailing_return(benchmark_close, n)
+        if r is not None and b is not None and b > -1:
+            out[f'relative_{n}d_pct'] = 100 * ((1 + r) / (1 + b) - 1)
+        if len(close) >= n:
+            window = close.iloc[-n:]
+            out[f'drawdown_{n}d_pct'] = float(100 * (window.iloc[-1] / window.max() - 1))
+            out[f'max_drawdown_{n}d_pct'] = float(100 * (window / window.cummax() - 1).min())
+    if atr_pct is not None and atr_pct > 0 and out['drawdown_63d_pct'] is not None:
+        out['drawdown_atr_63d'] = -out['drawdown_63d_pct'] / atr_pct
+    for n in (20, 50):
+        if len(close) >= n:
+            out[f'distance_sma{n}_pct'] = float(100 * (close.iloc[-1] / close.iloc[-n:].mean() - 1))
+    if len(close) >= 30:
+        out['sma20_slope_10d_pct'] = float(100 * (close.iloc[-20:].mean() / close.iloc[-30:-10].mean() - 1))
+    if len(close) >= 50:
+        below = (close < close.rolling(50).mean()).iloc[49:]
+        out['days_below_sma50'] = next((i for i, v in enumerate(reversed(below.tolist())) if not v), len(below))
+    if len(close) >= 64 and len(benchmark_close) >= 64:
+        x = close.iloc[-64:].pct_change().iloc[1:].to_numpy()
+        b = benchmark_close.iloc[-64:].pct_change().iloc[1:].to_numpy()
+        down = b < 0
+        out['downside_days_63d'] = int(down.sum())
+        if down.sum() >= 10 and abs(b[down].sum()) >= .01:
+            out['downside_capture_63d_pct'] = float(100 * x[down].sum() / b[down].sum())
+        vol = float(np.std(x[-20:] - b[-20:], ddof=1))
+        if vol > 1e-12:
+            out['risk_adjusted_momentum_20d'] = out['relative_20d_pct'] / 100 / (vol * math.sqrt(20))
+    return out
+
+
+def momentum_classification(row):
+    """Experimental descriptive labels, not a validated entry or exit rule."""
+    short, medium, long = (row.get(k) for k in ('rs_short_percentile', 'rs_medium_percentile', 'rs_percentile'))
+    a, b, slope, dd, rel = (row.get(k) for k in ('distance_sma20_pct', 'distance_sma50_pct',
+        'sma20_slope_10d_pct', 'drawdown_63d_pct', 'relative_20d_pct'))
+    if any(v is None for v in (short, medium, long, a, b, slope, dd, rel)):
+        return None, None
+    # Four transparent damage checks; threshold hypotheses, not probabilities.
+    damage = 25 * sum((a < 0, b < 0, slope < 0, dd <= -20))
+    if long >= 70 and short < 50 and damage >= 50:
+        label = 'fading_leader'
+    elif damage >= 50 and short >= 65 and a >= 0 and rel > 0:
+        label = 'recovery_candidate'
+    elif damage < 50 and min(short, medium, long) >= 70 and a >= 0 and b >= 0:
+        label = 'established_leader'
+    elif damage < 50 and short >= 80 and medium >= 65 and long < 70 and a >= 0 and b >= 0:
+        label = 'emerging_leader'
+    else:
+        label = 'unclassified'
+    return damage, label
+
+
+def _recent_scores(rows):
+    """Compute component percentiles, then re-rank weighted scores; ETFs never define distributions."""
+    eligible = [r for r in rows if r['status'] in (RANKED, REFERENCE)]
+    pool = [r for r in eligible if r['status'] == RANKED]
+    for n in RECENT_WINDOWS:
+        k, dest = f'return_{n}d_pct', f'rs_{n}d_percentile'
+        population = np.sort([r[k] for r in pool])
+        for r in eligible:
+            r[dest] = percentile(r[k], population)
+    for name, weights in (('short', SHORT_WEIGHTS), ('medium', MEDIUM_WEIGHTS)):
+        k = f'rs_{name}_score'
+        for r in eligible:
+            r[k] = sum(w * r[f'rs_{n}d_percentile'] for n, w in weights)
+        population = np.sort([r[k] for r in pool])
+        for r in eligible:
+            r[f'rs_{name}_percentile'] = percentile(r[k], population)
+
+
+def _add_recent(rows, bars, benchmark, floors, scored):
+    for row in rows:
+        row.update(dict.fromkeys(MOMENTUM_FEATURES + MOMENTUM_RANKS))
+        if row['close'] is not None:
+            row.update(recent_features(bars[row['symbol']].close, benchmark.close, row['atr14_pct']))
+    if not scored:
+        return
+    _recent_scores(rows)
+    # Historical ranks reconstructed at t-20 using the available present-day universe.
+    # Reapply the original price/liquidity/history floors on the earlier date; no future bars.
+    old = []
+    for row in rows:
+        d = bars[row['symbol']]
+        if len(d) < floors['min_bars'] + 20 or len(benchmark) < BARS_FOR_RS + 20:
+            continue
+        d = d.iloc[:-20]
+        b = benchmark.iloc[:-20]
+        if not d.index[-BARS_FOR_RS:].equals(b.index[-BARS_FOR_RS:]):
+            continue
+        if row['group'] == STOCK and (d.close.iloc[-1] < floors['min_price'] or
+                (d.close * d.volume).iloc[-50:].mean() < floors['min_avg_dollar_volume']):
+            continue
+        old.append({'symbol': row['symbol'], 'status': RANKED if row['group'] == STOCK else REFERENCE,
+                    **{f'return_{n}d_pct': 100 * trailing_return(d.close, n) for n in RECENT_WINDOWS}})
+    previous = {}
+    if sum(r['status'] == RANKED for r in old) >= max(1, floors['min_population']):
+        _recent_scores(old)
+        previous = {r['symbol']: r for r in old}
+    for row in rows:
+        if row['status'] not in (RANKED, REFERENCE):
+            continue
+        prior = previous.get(row['symbol'])
+        if prior:
+            for name in ('short', 'medium'):
+                row[f'rs_{name}_change_20d'] = row[f'rs_{name}_percentile'] - prior[f'rs_{name}_percentile']
+        row['momentum_balance_score'] = (.4 * row['rs_short_percentile'] +
+                                          .4 * row['rs_medium_percentile'] + .2 * row['rs_percentile'])
+        row['trend_damage_score'], row['momentum_class'] = momentum_classification(row)
+
+
 def rank_universe(bars, benchmark, groups, *, min_price, min_avg_dollar_volume, min_bars, min_population):
     """Rank {symbol: OHLCV} against the benchmark; one row (COLUMNS) per symbol, sorted by symbol.
 
@@ -158,4 +289,6 @@ def rank_universe(bars, benchmark, groups, *, min_price, min_avg_dollar_volume, 
             row.update(dict.fromkeys(COLUMNS[COLUMNS.index('sma50'):]))
         else:
             row.update(_template_fields(bars[row['symbol']], row['rs_percentile']))
+    _add_recent(rows, bars, benchmark, dict(min_bars=min_bars, min_price=min_price,
+                min_avg_dollar_volume=min_avg_dollar_volume, min_population=min_population), scored)
     return rows

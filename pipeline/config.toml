@@ -5,7 +5,7 @@ benchmark = "SPY"
 
 # Scored against the stock pool's RS distribution (group = etf, status = reference);
 # never part of the pool that defines the percentiles.
-etf_watchlist = ["SPY", "QQQ", "IWM", "DIA", "RSP", "MDY", "SOXX", "SMH", "XLK", "XLF", "XLE", "XLV", "XLI"]
+etf_watchlist = ["SPY", "VOO", "QQQ", "IWM", "DIA", "RSP", "MDY", "SOXX", "SMH", "XLK", "XLF", "XLE", "XLV", "XLI"]
 
 [universe]
 directory_url = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
