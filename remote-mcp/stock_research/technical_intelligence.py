@@ -389,6 +389,8 @@ def intelligence_tools(tool,sym):
         props=dict(daily)
         if name in ('technical_intelligence','multi_horizon_assessment'):
             props['requested_horizon']=requested_horizon
+            props['include_cross_sectional']={'type':'boolean','default':False,
+                'description':'Fetch optional cross-sectional RS context from the existing published market snapshot. Default false: routine holdings analysis skips this lookup and reports not_requested. Enable for market-wide relative rankings; it does not generate a snapshot or change the three technical directions.'}
         if name=='technical_intelligence':
             props['chart_context']=chart_context
         if name=='multi_horizon_assessment':
@@ -399,9 +401,12 @@ def intelligence_tools(tool,sym):
     return specs
 
 
-def _swing_context(symbol):
-    """Earnings candidates and snapshot ranks for the short/medium cards. A failure stays an
-    explicit unavailable status with its error type; no value is ever filled in."""
+def _swing_context(symbol, *, include_cross_sectional=False):
+    """Fetch earnings candidates and, only when requested, published snapshot ranks.
+
+    An intentionally omitted lookup is distinct from unavailable source evidence.
+    Fetching existing ranks never generates a new whole-market snapshot.
+    """
     # DataQualityError is a ValueError and SourceError/SnapshotError a RuntimeError; ImportError
     # covers the offline packaged mirror, which does not ship the snapshot modules.
     errors=(DataQualityError,ValueError,RuntimeError,OSError,KeyError,ImportError)
@@ -409,6 +414,8 @@ def _swing_context(symbol):
         from . import equity_market
         catalysts=equity_market.fetch_market_context(symbol,include_calendar=True)['earnings_calendar']
     except errors as e:catalysts={'status':'unavailable','reason':type(e).__name__}
+    if not include_cross_sectional:
+        return catalysts,{'status':'not_requested','reason':'include_cross_sectional is false'}
     try:
         from . import market_snapshot
         res=market_snapshot.lookup([symbol]);row=res['results'][0]['row'];head=res['snapshot']
@@ -448,7 +455,7 @@ def invoke_intelligence(name,args):
     if name in ('technical_intelligence','multi_horizon_assessment'):
         from .horizon_assessment import assess_horizons
         hb=(b,bp,bq) if b is not None else hb or (None,None,None)
-        catalysts,cross=_swing_context(args['symbol'])
+        catalysts,cross=_swing_context(args['symbol'],include_cross_sectional=args.get('include_cross_sectional',False))
         out['horizon_assessment']=assess_horizons(d,p,q,benchmark=hb[0],benchmark_provenance=hb[1],benchmark_quality=hb[2],requested_horizon=args.get('requested_horizon'),catalysts=catalysts,cross_sectional=cross)
         if benchmark_symbol:
             out['horizon_assessment']['benchmark']['requested_symbol']=benchmark_symbol.upper()
