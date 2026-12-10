@@ -1,0 +1,244 @@
+{
+  "schema_version": 2,
+  "trading_day": "2026-12-09",
+  "generated_at": "2026-12-10T14:05:14+00:00",
+  "provider": "Yahoo Finance via yfinance (unofficial; split- and dividend-adjusted, auto_adjust=True); yfinance 1.8.0",
+  "rules_version": "1.1.0",
+  "benchmark": {
+    "symbol": "SPY",
+    "rs_strength_pct": 1.4624101281344528
+  },
+  "sample_limit": null,
+  "symbol_directory": {
+    "url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt",
+    "file_creation_time": "1210202608:47"
+  },
+  "counts": {
+    "directory_rows": 13322,
+    "directory_excluded": {
+      "debt": 187,
+      "etf": 5877,
+      "fund": 264,
+      "preferred": 139,
+      "right": 120,
+      "structured_product": 6,
+      "symbol_pattern": 372,
+      "test_issue": 36,
+      "unit": 290,
+      "warrant": 413
+    },
+    "stocks_after_filter": 5618,
+    "stocks_requested": 5618,
+    "etfs_requested": 14,
+    "requested": 5632,
+    "fetched": 5631,
+    "no_data": 1,
+    "invalid_bars": 2,
+    "snapshot_rows": 5629,
+    "fetch_success_ratio": 0.9995,
+    "stale_ratio": 0.0,
+    "rows_by_group_and_status": {
+      "stock": {
+        "below_min_dollar_volume": 888,
+        "below_min_price": 1691,
+        "history_gaps": 16,
+        "insufficient_bars": 414,
+        "ranked": 2606
+      },
+      "etf": {
+        "reference": 14
+      }
+    }
+  },
+  "failed_symbols": {
+    "no_data": [
+      "AOMC"
+    ],
+    "invalid_bars": {
+      "AVZO": "negative volume or non-positive price",
+      "SVA": "negative volume or non-positive price"
+    }
+  },
+  "config": {
+    "benchmark": "SPY",
+    "etf_watchlist": [
+      "SPY",
+      "VOO",
+      "QQQ",
+      "IWM",
+      "DIA",
+      "RSP",
+      "MDY",
+      "SOXX",
+      "SMH",
+      "XLK",
+      "XLF",
+      "XLE",
+      "XLV",
+      "XLI"
+    ],
+    "universe": {
+      "directory_url": "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt",
+      "download_attempts": 3,
+      "exclude_symbol_pattern": "\\$",
+      "name_rule": [
+        {
+          "reason": "unit",
+          "pattern": "-\\s*units?\\.?\\s*$|\\bunits?,? each consisting\\b|\\b(corporate|tangible equity) units?\\b"
+        },
+        {
+          "reason": "warrant",
+          "pattern": "\\bwarrants?\\b|\\(ADW\\)"
+        },
+        {
+          "reason": "right",
+          "pattern": "\\brights?\\b",
+          "unless": "representing the right to receive"
+        },
+        {
+          "reason": "preferred",
+          "pattern": "\\bpreferred\\b|\\bpreference\\b|\\bpfd\\b|\\bcapital trust\\b|^(?!.*\\b(american|global)\\b).*\\bdepositary shares?\\b"
+        },
+        {
+          "reason": "debt",
+          "pattern": "\\bnotes?\\b|\\bdebentures?\\b|\\bbonds?\\b|\\bETNs?\\b|%"
+        },
+        {
+          "reason": "structured_product",
+          "pattern": "\\bSTRATS\\b|\\bCorTS\\b|\\bPPlus\\b|corp(orate)? backed|asset-backed|synthetic fixed-income"
+        },
+        {
+          "reason": "fund",
+          "pattern": "\\bfund\\b"
+        }
+      ]
+    },
+    "eligibility": {
+      "min_price": 5.0,
+      "min_avg_dollar_volume_50d": 5000000,
+      "min_bars": 253,
+      "min_ranked_stocks": 100
+    },
+    "prices": {
+      "history_calendar_days": 548,
+      "batch_size": 100,
+      "max_attempts": 3,
+      "backoff_seconds": 20,
+      "pause_seconds": 1.0
+    },
+    "gates": {
+      "min_fetch_success_ratio": 0.95,
+      "max_stale_ratio": 0.05
+    },
+    "output": {
+      "exclude_columns": [
+        "close",
+        "sma50",
+        "sma150",
+        "sma200"
+      ]
+    },
+    "validation": {
+      "horizons": [
+        5,
+        20,
+        60
+      ],
+      "rs_quintile_edges": [
+        20,
+        40,
+        60,
+        80
+      ],
+      "near_high_within_pct": 10,
+      "combo_min_rs_percentile": 80,
+      "min_group_size": 20,
+      "min_non_overlapping_periods": 12
+    },
+    "backfill": {
+      "history_calendar_days": 2192,
+      "step_sessions": 5,
+      "top_dollar_volume": 500,
+      "regime_sma_sessions": 200
+    },
+    "publish": {
+      "directory": "data",
+      "push_attempts": 3
+    }
+  },
+  "columns": [
+    "symbol",
+    "group",
+    "status",
+    "last_bar_date",
+    "bars",
+    "avg_dollar_volume_50d",
+    "atr14_pct",
+    "return_63d_pct",
+    "return_126d_pct",
+    "return_189d_pct",
+    "return_252d_pct",
+    "rs_strength_pct",
+    "rs_vs_benchmark",
+    "momentum_12_1_pct",
+    "rs_percentile",
+    "distance_from_52w_high_pct",
+    "distance_from_52w_low_pct",
+    "trend_template_status",
+    "trend_template_passed",
+    "tt_above_150_and_200",
+    "tt_150_above_200",
+    "tt_200_rising_21_sessions",
+    "tt_50_above_150_and_200",
+    "tt_above_50",
+    "tt_at_least_30pct_above_low",
+    "tt_within_25pct_of_high",
+    "tt_rs_percentile_at_least_70",
+    "return_5d_pct",
+    "return_10d_pct",
+    "return_20d_pct",
+    "return_21d_pct",
+    "return_42d_pct",
+    "relative_20d_pct",
+    "relative_63d_pct",
+    "drawdown_20d_pct",
+    "drawdown_63d_pct",
+    "max_drawdown_20d_pct",
+    "max_drawdown_63d_pct",
+    "drawdown_atr_63d",
+    "distance_sma20_pct",
+    "distance_sma50_pct",
+    "sma20_slope_10d_pct",
+    "days_below_sma50",
+    "downside_capture_63d_pct",
+    "downside_days_63d",
+    "risk_adjusted_momentum_20d",
+    "rs_5d_percentile",
+    "rs_10d_percentile",
+    "rs_20d_percentile",
+    "rs_21d_percentile",
+    "rs_42d_percentile",
+    "rs_63d_percentile",
+    "rs_short_score",
+    "rs_medium_score",
+    "rs_short_percentile",
+    "rs_medium_percentile",
+    "rs_short_change_20d",
+    "rs_medium_change_20d",
+    "momentum_balance_score",
+    "trend_damage_score",
+    "momentum_class"
+  ],
+  "excluded_columns": [
+    "close",
+    "sma50",
+    "sma150",
+    "sma200"
+  ],
+  "files": {
+    "snapshot": "snapshots/2026/2026-12-09.csv.gz",
+    "meta": "snapshots/2026/2026-12-09.meta.json",
+    "snapshot_bytes": 533530,
+    "snapshot_sha256": "b5974a3022e57b1cac8d78bcf1432b6c58c2d905ecfc4769b70be61d331a92a2"
+  }
+}
