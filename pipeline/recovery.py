@@ -26,7 +26,8 @@ def already_current(data_dir, *, now=None):
             return False
         if not meta.is_file():
             return False
-        return hashlib.sha256(snapshot.read_bytes()).hexdigest() == pointer["snapshot_sha256"]
+        from .repair import gaps
+        return hashlib.sha256(snapshot.read_bytes()).hexdigest() == pointer["snapshot_sha256"] and not gaps(data, completed)
     except (OSError, ValueError, TypeError, KeyError):
         return False
 

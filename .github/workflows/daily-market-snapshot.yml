@@ -55,7 +55,7 @@ jobs:
       # run's adjusted closes on the runner for the validation step; they are never published.
       - name: Build snapshot
         if: steps.freshness.outputs.complete != 'true'
-        run: python -m pipeline.run --out "$RUNNER_TEMP/snapshot" --closes "$RUNNER_TEMP/closes.csv.gz"
+        run: python -m pipeline.run --repair-data data --out "$RUNNER_TEMP/snapshot" --closes "$RUNNER_TEMP/closes.csv.gz"
 
       # First commit. A scheduled run keeps a trading day that is already published (a
       # market-holiday run rebuilds the previous session); a manual run replaces it.

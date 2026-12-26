@@ -14,7 +14,10 @@ from stock_research import universe_rank
 DIRECTORY = (pathlib.Path(__file__).parent / 'fixtures' / 'nasdaqtraded_sample.txt').read_text()
 NOW = '2026-11-26T23:30:00Z'   # Thanksgiving evening: the snapshot day must be Wednesday the 25th
 DAY = '2026-11-25'
-PRICE_LEVELS = ['close', 'sma50', 'sma150', 'sma200']   # computed for the checks, not published
+# The 1.1.0 library has only percentage ATR. Newer versions also have a private price-level ATR.
+PRICE_LEVELS = ['close', 'sma50', 'sma150', 'sma200']
+if 'atr14' in universe_rank.COLUMNS:
+    PRICE_LEVELS.insert(1, 'atr14')
 
 
 def synthetic(symbols, start, end, **settings):
@@ -59,14 +62,17 @@ def test_successful_run_writes_snapshot_metadata_and_pointer(tmp_path, config, p
     meta = pipeline_run.run(tmp_path, now=NOW, config=config)
     call = provider['calls'][0]
     assert str(call['end']) == '2026-11-26' and str(call['start']) == '2025-05-26'   # 548 days back, end exclusive
-    assert call['settings'] == {'batch_size': 100, 'max_attempts': 3, 'backoff_seconds': 20, 'pause_seconds': 1.0}
+    settings = call['settings'].copy()
+    assert settings.pop('session_closes').index[-1] == pd.Timestamp(DAY)
+    assert settings.pop('benchmark') == 'SPY' and settings.pop('audit') == {}
+    assert settings == {'batch_size': 100, 'max_attempts': 3, 'backoff_seconds': 20, 'pause_seconds': 1.0}
     assert 'BRK.B' in call['symbols'] and 'SPY' in call['symbols'] and 'AACIW' not in call['symbols']
 
     files = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob('*') if p.is_file())
     assert files == ['latest.json', f'snapshots/2026/{DAY}.csv.gz', f'snapshots/2026/{DAY}.meta.json']
     table = read_snapshot(tmp_path)
     published = [c for c in universe_rank.COLUMNS if c not in PRICE_LEVELS]
-    assert list(table.reset_index().columns) == published and len(published) == len(universe_rank.COLUMNS) - 4
+    assert list(table.reset_index().columns) == published and len(published) == len(universe_rank.COLUMNS) - len(PRICE_LEVELS)
     assert len(table) == expected_rows and (table.last_bar_date == DAY).all()
     assert (table[table.group == 'stock'].status == 'ranked').all()
     assert (table[table.group == 'etf'].status == 'reference').all()
@@ -97,7 +103,7 @@ def test_excluded_columns_come_from_the_configuration(tmp_path, config, provider
     meta = pipeline_run.run(tmp_path / 'all', now=NOW, config=config)
     table = read_snapshot(tmp_path / 'all')
     assert list(table.reset_index().columns) == list(universe_rank.COLUMNS) and meta['excluded_columns'] == []
-    assert table.loc['AAPL', 'close'] > 0 and table.loc['AAPL', 'sma200'] > 0
+    assert all(table.loc['AAPL', key] > 0 for key in PRICE_LEVELS)
 
     config['output']['exclude_columns'] = ['sma200', 'atr14_pct']  # any column, recorded in table order
     meta = pipeline_run.run(tmp_path / 'two', now=NOW, config=config)
@@ -184,6 +190,8 @@ def test_cli_exit_codes(tmp_path, config, provider, monkeypatch, capsys):
 
 
 def test_closes_for_validation_are_saved_beside_the_snapshot_never_inside_it(tmp_path, config, provider, capsys):
+    # One stale and one missing symbol in this small fixture exceed the live 1% limits.
+    config['gates'].update(min_fetch_success_ratio=.95, max_stale_ratio=.05)
     def partial(symbols, start, end, **settings):
         data = synthetic(symbols, start, end)
         data['MU'] = data['MU'].iloc[:-1]                       # no bar on the snapshot day
@@ -237,6 +245,22 @@ def test_configuration_errors_stop_the_run(tmp_path, config, provider):
     assert pipeline_run.load_config()['output']['exclude_columns'] == PRICE_LEVELS
 
 
+@pytest.mark.parametrize('requested,unavailable', [(5622, 62), (5617, 246)])
+def test_live_floor_blocks_partial_fetches_that_used_to_pass(config, requested, unavailable):
+    floor = config['gates']['min_fetch_success_ratio']
+    with pytest.raises(IntegrityError, match='requested symbols returned usable bars'):
+        gates.check_coverage(requested, requested - unavailable, floor)
+    assert gates.check_coverage(requested, requested - 3, floor) > floor
+
+
+def test_missing_watchlist_etf_cannot_hide_inside_tolerated_stock_misses(tmp_path, config, provider):
+    config['gates']['min_fetch_success_ratio'] = .95
+    provider['fetch'] = drop('QQQ')
+    with pytest.raises(IntegrityError, match='incomplete reference ETFs: QQQ'):
+        pipeline_run.run(tmp_path, now=NOW, config=config)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_csv_cells_and_reproducible_bytes():
     row = dict.fromkeys(universe_rank.COLUMNS)
     row.update(symbol='BRK.B', group='stock', status='ranked', bars=379, close=579.31999, rs_percentile=77,
@@ -250,3 +274,38 @@ def test_csv_cells_and_reproducible_bytes():
     assert line['tt_above_50'] == 'true' and line['tt_150_above_200'] == 'false' and line['sma50'] == ''
     public = gzip.decompress(snapshot.csv_bytes([row], snapshot.published_columns(PRICE_LEVELS))).decode().splitlines()
     assert 'close' not in public[0].split(',') and '579.3200' not in public[1] and public[1].startswith('BRK.B,stock,ranked,,379,1234568,')
+
+
+def test_repair_uses_old_close_and_is_never_a_forward_snapshot(tmp_path, config, provider):
+    from pipeline import repair, validate
+    data, out = tmp_path / 'data', tmp_path / 'out'
+    pipeline_run.run(data, now='2026-11-24T23:00Z', config=config)
+    before = (data / 'latest.json').read_bytes()
+    # Thanksgiving is not a gap. The Friday afterwards is a half-day session.
+    pipeline_run.run(out, now='2026-11-30T23:00Z', config=config, repair_data=data)
+    dates = ['2026-11-25', '2026-11-27']
+    sessions = gates.completed_sessions('2026-11-30T23:00Z')
+    assert repair.gaps(data, sessions) == dates
+    assert validate.published_days(out) == ['2026-11-30']
+    assert (data / 'latest.json').read_bytes() == before
+    for day in dates:
+        assert repair.verified(out, day, True)
+        base = out / 'recovered/2026' / day
+        meta = json.loads(base.with_suffix('.meta.json').read_text())
+        assert meta['forward_eligible'] is False and meta['directory_day'] == '2026-11-30'
+        recovered = pd.read_csv(base.with_suffix('.csv.gz'))
+        assert set(recovered.last_bar_date) == {day}
+        assert not set(PRICE_LEVELS).intersection(recovered.columns)
+    import shutil
+    shutil.copytree(out / 'recovered', data / 'recovered')
+    assert repair.gaps(data, sessions) == []
+    (data / 'recovered/2026/2026-11-27.csv.gz').write_bytes(b'bad')
+    assert repair.gaps(data, sessions) == ['2026-11-27']
+
+
+def test_limited_run_never_repairs_history(tmp_path, config, provider):
+    config['eligibility']['min_ranked_stocks'] = 1
+    data, out = tmp_path / 'data', tmp_path / 'out'
+    pipeline_run.run(data, now='2026-11-24T23:00Z', config=config)
+    pipeline_run.run(out, now='2026-11-30T23:00Z', limit=25, config=config, repair_data=data)
+    assert not (out / 'recovered').exists()

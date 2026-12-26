@@ -20,6 +20,7 @@ import json
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import sys
 from .run import load_config
 
@@ -49,7 +50,22 @@ def publish(snapshot_dir, repo_dir, branch, *, overwrite, settings):
     pointer = json.loads((snapshot_dir / 'latest.json').read_text(encoding='utf-8'))
     day, data = pointer['trading_day'], repo_dir / settings['directory']
     git(repo_dir, 'pull', '--rebase', 'origin', branch)   # decide against what is published right now
+    latest = data / 'latest.json'
+    if latest.is_file() and json.loads(latest.read_text(encoding='utf-8'))['trading_day'] > day:
+        raise RuntimeError('Refusing to move the current snapshot backwards')
+    repaired = snapshot_dir / 'recovered'
+    if repaired.is_dir():
+        # A concurrent job may have already filled a gap. Never replace its files.
+        for item in repaired.glob('*/*.meta.json'):
+            base = item.name.removesuffix('.meta.json')
+            if any((data / 'recovered' / base[:4] / (base + ext)).exists()
+                   for ext in ('.meta.json', '.csv.gz')):
+                raise RuntimeError('Recovery target changed, refresh before retrying')
     if not overwrite and (data / pointer['snapshot']).exists():
+        if repaired.is_dir():
+            with tempfile.TemporaryDirectory() as staging:
+                shutil.copytree(repaired, pathlib.Path(staging) / 'recovered')
+                return _commit_and_push(staging, repo_dir, branch, f'Retrospective recovery through {day}', settings)
         print(f'Snapshot for {day} is already published; nothing to do.')
         return False
     return _commit_and_push(snapshot_dir, repo_dir, branch, f'Market snapshot {day}', settings)

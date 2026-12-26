@@ -211,3 +211,19 @@ python -m pipeline.backfill --out <dir> [--limit N]                  # historica
 ```
 
 `--limit N` samples N stocks for a trial; `sample_limit` in the metadata is then not null and percentiles are relative to the sample only. The calculations are in `remote-mcp/stock_research/` (`universe_rank.py`, `technical_intelligence.py`, `core.py`), kept at the path they have in the source repository; `pipeline/` fetches, checks, writes and publishes; the validation statistics are in `pipeline/outcomes.py` and `pipeline/summary.py`.
+
+## Recovery and data quality
+
+Use `python -m pipeline.run --out <staging> --repair-data data` with the full universe.
+The last 42 completed sessions before the current close are checked against the
+original and repaired file hashes. A missing session is reconstructed from one
+validated download truncated at that close. The latest available directory may
+differ from the original universe. Returns and ranks may change with corporate
+actions and membership. Only derived fields are published.
+
+`data/recovered/YYYY/YYYY-MM-DD.csv.gz` and its metadata are retrospective.
+They never advance the latest pointer or enter forward evaluation. A separate
+repair for an incomplete original may be present here. Keep the original files.
+Require all reference funds, a current benchmark and at least 99% coverage.
+Partial responses retry only affected symbols. Unresolved symbols are listed
+in the metadata.

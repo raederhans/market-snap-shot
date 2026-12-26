@@ -43,7 +43,7 @@ def test_batches_symbol_spelling_and_missing_symbols():
     empty = ohlcv().assign(Open=np.nan, High=np.nan, Low=np.nan, Close=np.nan, Volume=np.nan)
     provider = Provider(reply({'AAPL': ohlcv(), 'BRK-B': ohlcv(500.)}), reply({'MU': ohlcv(90.), 'NOPE': empty}),
                         reply({'SPY': ohlcv(700.)}))
-    out, waits = fetch(provider, ['AAPL', 'BRK.B', 'MU', 'NOPE', 'SPY'])
+    out, waits = fetch(provider, ['AAPL', 'BRK.B', 'MU', 'NOPE', 'SPY'], max_attempts=1)
     assert [c[0] for c in provider.calls] == [('AAPL', 'BRK-B'), ('MU', 'NOPE'), ('SPY',)]
     assert provider.calls[0][1:] == ('2025-11-01', '2025-11-29')
     assert set(out) == {'AAPL', 'BRK.B', 'MU', 'SPY'}          # directory spelling back, all-NaN symbol absent
@@ -64,10 +64,75 @@ def test_bar_with_a_null_close_is_dropped_not_filled():
     assert list(out['SNDK'].index) == list(DATES[:-1]) and not out['SNDK'].isna().any().any()   # stale downstream
 
 
-def test_partial_batch_is_not_retried():
-    provider = Provider(reply({'AAPL': ohlcv()}))
-    out, waits = fetch(provider, ['AAPL', 'NOPE'])
-    assert set(out) == {'AAPL'} and len(provider.calls) == 1 and waits == []
+def test_partial_batches_regroup_only_misses_and_back_off_once_per_pass():
+    provider = Provider(reply({'AAPL': ohlcv()}), reply({'MSFT': ohlcv(), 'MU': ohlcv().assign(Close=np.nan)}),
+                        reply({'MU': ohlcv(90.), 'AAPL': ohlcv(1.)}), reply({'BRK-B': ohlcv(500.)}))
+    audit = {}
+    out, waits = fetch(provider, ['AAPL', 'BRK.B', 'MSFT', 'MU'], audit=audit)
+    assert [c[0] for c in provider.calls] == [('AAPL', 'BRK-B'), ('MSFT', 'MU'), ('BRK-B', 'MU'), ('BRK-B',)]
+    assert [p['no_data'] for p in audit['passes']] == [2, 1, 0]
+    assert [p['requested'] for p in audit['passes']] == [4, 2, 1]
+    assert waits == [1.0, 20, 40]
+    assert out['AAPL'].close.iloc[-1] == 10. and out['BRK.B'].close.iloc[-1] == 500.
+    assert out['MU'].close.iloc[-1] == 90.
+
+
+def test_limit_retry_batch_sizes_for_a_large_partial_failure():
+    names = [f'X{i}' for i in range(100)]
+    provider = Provider(reply({s: ohlcv() for s in names[:30]}), pd.DataFrame(), pd.DataFrame(),
+                        *[reply({s: ohlcv() for s in names[k:k + 25]}) for k in (30, 55, 80)])
+    out, waits = fetch(provider, names, batch_size=100)
+    assert [len(c[0]) for c in provider.calls] == [100, 50, 20, 25, 25, 20]
+    assert set(out) == set(names)
+    assert waits == [20, 1., 40, 1., 1.]
+
+
+def test_terminal_null_recovers_a_whole_new_history_clipped_to_the_request():
+    stale = ohlcv(30.)
+    stale.iloc[-1, stale.columns.get_loc('Close')] = np.nan
+    extended = ohlcv(40., dates=DATES.insert(0, pd.Timestamp('2025-10-31')))
+    provider = Provider(reply({'AAPL': ohlcv(), 'MU': stale}), reply({'MU': extended}))
+    audit = {}
+    out, waits = fetch(provider, ['AAPL', 'MU'], session_closes=sessions(), audit=audit)
+    assert provider.calls[-1] == (('MU',), '2025-10-31', '2025-11-29')
+    assert waits == [20] and [p['stale'] for p in audit['passes']] == [1, 0]
+    assert out['MU'].index.equals(DATES) and (out['MU'].close == 40.).all()
+
+
+def test_still_stale_is_never_filled_or_lost_on_an_empty_retry():
+    provider = Provider(reply({'MU': ohlcv(dates=DATES[:-1])}), pd.DataFrame(),
+                        reply({'MU': ohlcv(dates=DATES[:1])}))
+    out, waits = fetch(provider, ['MU'], session_closes=sessions())
+    assert out['MU'].index.equals(DATES[:-1]) and waits == [20, 40]
+
+
+def test_retry_interior_gap_without_replacing_it_with_a_truncated_response():
+    provider = Provider(reply({'IPO': ohlcv(dates=DATES[1:]), 'MU': ohlcv(dates=DATES[[0, 2]])}),
+                        reply({'MU': ohlcv(dates=DATES[-1:])}), reply({'MU': ohlcv(30.)}))
+    audit = {}
+    out, _ = fetch(provider, ['IPO', 'MU'], session_closes=sessions(), audit=audit)
+    assert [c[0] for c in provider.calls] == [('IPO', 'MU'), ('MU',), ('MU',)]
+    assert [p['history_gaps'] for p in audit['passes']] == [1, 1, 0]
+    assert out['MU'].index.equals(DATES) and (out['MU'].close == 30.).all()
+    assert out['IPO'].index.equals(DATES[1:])
+
+
+def test_preflight_only_downloads_the_universe_after_a_valid_benchmark():
+    closes = sessions()
+    dates = closes.index[-300:]
+    spy = ohlcv(600., dates)
+    provider = Provider(reply({'SPY': spy.iloc[:-1]}), reply({'SPY': spy}), reply({'MU': ohlcv()}))
+    out = prices.fetch_yahoo(['MU', 'SPY'], dates[0].date(), '2025-11-29', session_closes=closes,
+                             benchmark='SPY', download=provider, sleep=lambda _: None, **SETTINGS)
+    assert [c[0] for c in provider.calls] == [('SPY',), ('SPY',), ('MU',)]
+    assert out['SPY'].index.equals(dates)
+
+
+def test_stale_benchmark_stops_before_fanout():
+    provider = Provider(*[reply({'SPY': ohlcv(dates=DATES[:-1])}) for _ in range(3)])
+    with pytest.raises(gates.IntegrityError, match='not the latest completed XNYS session'):
+        fetch(provider, ['MU', 'SPY'], session_closes=sessions(), benchmark='SPY')
+    assert [c[0] for c in provider.calls] == [('SPY',)] * 3
 
 
 def test_empty_batch_is_retried_with_doubling_backoff():
@@ -77,10 +142,10 @@ def test_empty_batch_is_retried_with_doubling_backoff():
 
 
 def test_retries_are_bounded_and_the_run_moves_on():
-    provider = Provider(RuntimeError('429'), RuntimeError('429'), RuntimeError('429'), reply({'SPY': ohlcv()}))
+    provider = Provider(RuntimeError('429'), reply({'SPY': ohlcv()}), RuntimeError('429'), RuntimeError('429'))
     out, waits = fetch(provider, ['AAPL', 'MU', 'SPY'])
     assert set(out) == {'SPY'} and len(provider.calls) == 4
-    assert waits == [20, 40, 1.0]                              # two backoffs, then the normal pause
+    assert waits == [1.0, 20, 40]                              # all first passes, then two backoffs
 
 
 def sessions():
