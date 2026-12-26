@@ -36,7 +36,7 @@ def sample(symbols, limit):
     return symbols[::step][:limit]
 
 
-def run(out_dir, *, limit=None, now=None, config=None, closes_path=None):
+def run(out_dir, *, limit=None, now=None, config=None, closes_path=None, after_snapshot=None, repair_data=None):
     config = config or load_config()
     now = pd.Timestamp.now(tz='UTC') if now is None else pd.Timestamp(now)
     sessions = gates.completed_sessions(now)
@@ -58,7 +58,10 @@ def run(out_dir, *, limit=None, now=None, config=None, closes_path=None):
     # 2. Prices: full pull ending on the trading day (end is exclusive), then validation.
     fetch_settings = {k: v for k, v in config['prices'].items() if k != 'history_calendar_days'}
     start = trading_day - pd.Timedelta(days=config['prices']['history_calendar_days'])
-    raw = prices.fetch_yahoo(list(groups), start.date(), (trading_day + pd.Timedelta(days=1)).date(), **fetch_settings)
+    benchmark = config['benchmark']
+    price_fetch = {}
+    raw = prices.fetch_yahoo(list(groups), start.date(), (trading_day + pd.Timedelta(days=1)).date(),
+                             session_closes=sessions, benchmark=benchmark, audit=price_fetch, **fetch_settings)
     bars, invalid = {}, {}
     for symbol in groups:
         if symbol in raw:
@@ -69,7 +72,6 @@ def run(out_dir, *, limit=None, now=None, config=None, closes_path=None):
     no_data = sorted(set(groups) - set(raw))
 
     # 3. Gates before ranking, 4. ranking, 5. gates on the result.
-    benchmark = config['benchmark']
     gates.check_benchmark(bars, benchmark, trading_day_close)
     coverage = gates.check_coverage(len(groups), len(bars), config['gates']['min_fetch_success_ratio'])
     floors = config['eligibility']
@@ -78,6 +80,7 @@ def run(out_dir, *, limit=None, now=None, config=None, closes_path=None):
         min_avg_dollar_volume=floors['min_avg_dollar_volume_50d'], min_bars=floors['min_bars'],
         min_population=floors['min_ranked_stocks'])
     stale_ratio = gates.check_stale(rows, config['gates']['max_stale_ratio'])
+    gates.check_references(rows, etfs)
     gates.check_population(rows, floors['min_ranked_stocks'])
 
     by_symbol = {r['symbol']: r for r in rows}
@@ -90,6 +93,7 @@ def run(out_dir, *, limit=None, now=None, config=None, closes_path=None):
         'benchmark': {'symbol': benchmark, 'rs_strength_pct': by_symbol[benchmark]['rs_strength_pct']},
         'sample_limit': limit,  # not None: a local trial on a subset, never a publishable snapshot
         'symbol_directory': {'url': settings['directory_url'], 'file_creation_time': directory_created},
+        'price_fetch': price_fetch,
         'counts': {
             'directory_rows': len(directory), 'directory_excluded': excluded, 'stocks_after_filter': filtered,
             'stocks_requested': len(stocks), 'etfs_requested': len(etfs), 'requested': len(groups),
@@ -110,6 +114,13 @@ def run(out_dir, *, limit=None, now=None, config=None, closes_path=None):
             prices.write_closes(closes_path, bars)
         except Exception as exc:
             print(f'closes not saved ({type(exc).__name__}: {exc}); the validation step will fail', file=sys.stderr)
+    # Optional local consumer receives the exact in-memory rows and bars only after
+    # publication succeeds. Public/default runs have no private record side effect.
+    if after_snapshot is not None:
+        after_snapshot(meta, rows, bars)
+    if repair_data is not None and limit is None:
+        from . import repair
+        repair.supplement(repair_data, out_dir, bars, groups, sessions, config, meta)
     return meta
 
 
@@ -118,11 +129,12 @@ def main(argv=None):
     parser.add_argument('--out', required=True, help='directory that receives snapshots/ and latest.json')
     parser.add_argument('--limit', type=int, help='local trial: sample N stocks instead of the full universe')
     parser.add_argument('--closes', help='also write the adjusted closes of this run here (input of pipeline.validate)')
+    parser.add_argument('--repair-data', help='use published history to find missing sessions for retrospective repair')
     args = parser.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         parser.error('--limit must be a positive number of stocks')
     try:
-        meta = run(args.out, limit=args.limit, closes_path=args.closes)
+        meta = run(args.out, limit=args.limit, closes_path=args.closes, repair_data=args.repair_data)
     except gates.IntegrityError as exc:
         print(f'INTEGRITY GATE FAILED, nothing published: {exc}', file=sys.stderr)
         return 1

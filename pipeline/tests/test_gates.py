@@ -29,6 +29,19 @@ CLOSE = pd.Timestamp('2026-11-25T21:00:00Z')
 
 def test_benchmark_gate_passes_on_a_current_full_history():
     gates.check_benchmark({'SPY': bars()}, 'SPY', CLOSE)
+    gates.check_benchmark({'SPY': bars(n=253)}, 'SPY', CLOSE)
+
+
+@pytest.mark.parametrize('missing_offset', [13, 260])
+def test_benchmark_rejects_missing_sessions_in_current_and_earlier_windows(missing_offset):
+    frame = bars()
+    with pytest.raises(IntegrityError, match='consecutive XNYS sessions'):
+        gates.check_benchmark({'SPY': frame.drop(frame.index[-missing_offset])}, 'SPY', CLOSE)
+
+
+def test_benchmark_gate_ignores_missing_bars_older_than_both_windows():
+    frame = bars()
+    gates.check_benchmark({'SPY': frame.iloc[1:]}, 'SPY', CLOSE)
 
 
 @pytest.mark.parametrize('universe,message', [
@@ -66,3 +79,10 @@ def test_population_gate():
     assert gates.check_population(rows(ranked=100, reference=13, below_min_price=40), 100) == 100
     with pytest.raises(IntegrityError, match='only 99 ranked'):
         gates.check_population(rows(ranked=99, reference=13, below_min_price=400), 100)
+
+
+def test_all_reference_etfs_must_be_current_even_if_global_coverage_is_high():
+    current = [{'symbol': 'SPY', 'status': 'reference'}]
+    gates.check_references(current, ['SPY'])
+    with pytest.raises(IntegrityError, match='QQQ, SOXX'):
+        gates.check_references(current + [{'symbol': 'QQQ', 'status': 'stale'}], ['SPY', 'SOXX', 'QQQ'])

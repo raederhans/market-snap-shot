@@ -64,15 +64,15 @@ min_ranked_stocks = 100
 [prices]
 history_calendar_days = 548   # about 18 months, about 378 sessions
 batch_size = 100
-max_attempts = 3              # per batch, only while a batch returns nothing
-backoff_seconds = 20          # doubled after each failed attempt
+max_attempts = 3              # per symbol, including the first request
+backoff_seconds = 20          # doubled between passes over unresolved symbols
 pause_seconds = 1.0           # between batches
 
 [gates]
 # Symbols with usable bars / symbols requested. Below this nothing is published.
-min_fetch_success_ratio = 0.95
+min_fetch_success_ratio = 0.99
 # Symbols whose last bar is not the benchmark's / symbols with bars.
-max_stale_ratio = 0.05
+max_stale_ratio = 0.01
 
 [output]
 # Columns computed but not written to the snapshot. The files are published openly and the

@@ -11,6 +11,7 @@ import sys
 import time
 import pandas as pd
 from stock_research.core import require_ohlcv, DataQualityError
+from . import gates
 from .universe import yahoo_symbol
 
 PROVIDER = 'Yahoo Finance via yfinance (unofficial; split- and dividend-adjusted, auto_adjust=True)'
@@ -21,8 +22,9 @@ FLOAT_NOISE = 1e-9  # relative; adjustment arithmetic, far below one cent on any
 def _yf_download(tickers, start, end):
     import yfinance as yf
     logging.getLogger('yfinance').setLevel(logging.CRITICAL)  # per-symbol misses are counted, not logged
+    # yfinance defaults to one request per CPU. Bound bursts on large machines.
     return yf.download(tickers, start=start, end=end, interval='1d', auto_adjust=True, actions=False,
-                       group_by='ticker', threads=True, progress=False)
+                       group_by='ticker', threads=min(8, os.cpu_count() or 1), progress=False)
 
 
 def _batch(download, batch, start, end):
@@ -53,26 +55,86 @@ def _batch(download, batch, start, end):
 
 
 def fetch_yahoo(symbols, start, end, *, batch_size, max_attempts, backoff_seconds, pause_seconds,
-                download=_yf_download, sleep=time.sleep):
+                download=_yf_download, sleep=time.sleep, session_closes=None, benchmark=None, audit=None):
     """symbols, start, end (exclusive) -> {symbol: OHLCV frame indexed by session date}.
 
     Symbols use the directory spelling (BRK.B). A symbol Yahoo has nothing for is
-    absent from the result. A batch that returns nothing at all is treated as a
-    transient failure and retried, at most max_attempts times with doubling backoff.
+    absent from the result. Each retry pass regroups only unresolved symbols.
+    When given completed XNYS sessions, check the trailing window on every
+    symbol and validate the benchmark before requesting the whole universe.
     """
+    if batch_size < 1 or max_attempts < 1 or pause_seconds < 0 or backoff_seconds < 0:
+        raise ValueError('invalid price batch or retry settings')
+    if benchmark is not None and (benchmark not in symbols or session_closes is None):
+        raise ValueError('benchmark preflight requires a requested benchmark and completed sessions')
     out = {}
-    batches = [symbols[i:i + batch_size] for i in range(0, len(symbols), batch_size)]
-    for number, batch in enumerate(batches, 1):
-        for attempt in range(1, max_attempts + 1):
-            got = _batch(download, batch, str(start), str(end))
-            if got or attempt == max_attempts:
-                break
-            sleep(backoff_seconds * 2 ** (attempt - 1))
-        out.update(got)
-        if number % 10 == 0 or number == len(batches):
-            print(f'prices: batch {number}/{len(batches)}, {len(out)} symbols with data', file=sys.stderr)
-        if number < len(batches):
-            sleep(pause_seconds)
+    passes = [] if audit is None else audit.setdefault('passes', [])
+    expected = None
+    if session_closes is not None:
+        if session_closes.empty or session_closes.index[-1] >= pd.Timestamp(end):
+            raise ValueError('completed sessions must precede the exclusive end')
+        expected = session_closes.index[-1]
+
+    def collect(pending, stage):
+        for attempt in range(max_attempts):
+            if not pending:
+                return
+            # One backoff per pass, even if every batch missed a few symbols.
+            if attempt:
+                sleep(backoff_seconds * 2 ** (attempt - 1))
+            size = min(batch_size, max(10, batch_size // (2 ** attempt)))
+            # yfinance caches historical requests in-process. Ask for a slightly
+            # longer history on retry, then trim to the identical original window.
+            query_start = (pd.Timestamp(start) - pd.Timedelta(days=attempt)).date()
+            batches = [pending[i:i + size] for i in range(0, len(pending), size)]
+            for number, batch in enumerate(batches, 1):
+                if number > 1:
+                    sleep(pause_seconds)
+                for symbol, frame in _batch(download, batch, str(query_start), str(end)).items():
+                    if attempt:
+                        frame = frame[frame.index.tz_localize(None) >= pd.Timestamp(start)]
+                    if frame.empty:
+                        continue
+                    # Always select one whole response. A later empty/older reply
+                    # cannot erase a previously observed (but still stale) history.
+                    previous = out.get(symbol)
+                    if previous is None or (frame.index[-1] >= previous.index[-1] and len(frame) >= len(previous)):
+                        out[symbol] = frame
+                if number % 10 == 0 or number == len(batches):
+                    print(f'prices: {stage} pass {attempt + 1} batch {number}/{len(batches)}, '
+                          f'{len(out)} symbols with data', file=sys.stderr)
+            missing = [s for s in pending if s not in out]
+            stale, gaps = [], []
+            if expected is not None:
+                for symbol in pending:
+                    if symbol not in out:
+                        continue
+                    dates = out[symbol].index
+                    if dates[-1].date() != expected.date():
+                        stale.append(symbol)
+                        continue
+                    # A short contiguous history alone does not imply missing bars.
+                    window = gates.required_window(len(dates), benchmark=symbol == benchmark)
+                    if not dates[-window:].tz_localize(None).equals(session_closes.index[-window:]):
+                        gaps.append(symbol)
+            passes.append(dict(stage=stage, attempt=attempt + 1, requested=len(pending),
+                               no_data=len(missing), stale=len(stale), history_gaps=len(gaps)))
+            pending = missing + stale + gaps
+            if pending:
+                print(f'prices: {stage} pass {attempt + 1}, no_data={len(missing)}, stale={len(stale)}, '
+                      f'history_gaps={len(gaps)}, first unresolved: {", ".join(pending[:8])}', file=sys.stderr)
+
+    if benchmark is not None:
+        collect([benchmark], 'benchmark')
+        if benchmark in out:
+            try:
+                bars = session_bars(out[benchmark], session_closes)
+            except DataQualityError as exc:
+                raise gates.IntegrityError(f'benchmark {benchmark} failed validation: {exc}') from exc
+            gates.check_benchmark({benchmark: bars}, benchmark, session_closes.iloc[-1])
+        else:
+            raise gates.IntegrityError(f'benchmark {benchmark} was not fetched')
+    collect([s for s in symbols if s != benchmark], 'universe')
     return out
 
 
