@@ -1,0 +1,54 @@
+{
+  "provider": "Yahoo Finance daily data, split and dividend adjusted, using verified archived histories where available",
+  "record_type": "retrospective_outcomes",
+  "forward_eligible": false,
+  "source": "original published snapshots only",
+  "retrieved_at": "2026-12-26T08:11:25.251440+00:00",
+  "windows": [
+    {
+      "day": "2026-11-25",
+      "horizon": 20,
+      "evaluated_on": "2026-12-24",
+      "prior_missing": 124,
+      "pool": "2624",
+      "missing": "12",
+      "sha256": "4dc7c2bd0bc8b61a4cff076e03284c7591860e6a53df93622ed4292a4d833e54"
+    },
+    {
+      "day": "2026-11-27",
+      "horizon": 5,
+      "evaluated_on": "2026-12-04",
+      "prior_missing": null,
+      "pool": "2619",
+      "missing": "9",
+      "sha256": "a6ae2fe47a8dbcb22da08dc6a8f11d2d2d1ebece34b39e168cbff30717938cef"
+    },
+    {
+      "day": "2026-12-08",
+      "horizon": 5,
+      "evaluated_on": "2026-12-15",
+      "prior_missing": null,
+      "pool": "2596",
+      "missing": "4",
+      "sha256": "da9ed48f26c5cc552ffa36e95b6e47c29b90c5b2eb639777d62733ae50943c56"
+    },
+    {
+      "day": "2026-12-09",
+      "horizon": 5,
+      "evaluated_on": "2026-12-16",
+      "prior_missing": null,
+      "pool": "2606",
+      "missing": "4",
+      "sha256": "80b2d74fdb4b472d15e69094864a6cf8e1be26ebd96dcf6ca6b6396f4bdc28a0"
+    },
+    {
+      "day": "2026-12-17",
+      "horizon": 5,
+      "evaluated_on": "2026-12-24",
+      "prior_missing": 117,
+      "pool": "2605",
+      "missing": "2",
+      "sha256": "ffc323f71fec7770f967406c8eb5b7a5af022abc246113a19f161f0f346cae3c"
+    }
+  ]
+}
