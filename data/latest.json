@@ -1,8 +1,8 @@
 {
-  "trading_day": "2026-12-30",
-  "generated_at": "2026-12-31T06:16:52+00:00",
-  "snapshot": "snapshots/2026/2026-12-30.csv.gz",
-  "meta": "snapshots/2026/2026-12-30.meta.json",
-  "snapshot_bytes": 530998,
-  "snapshot_sha256": "c0cd4854e9fef0ba65df8d078b5bb3a3163b47696857a00b6163910519364ebb"
+  "trading_day": "2026-12-31",
+  "generated_at": "2027-01-01T06:11:08+00:00",
+  "snapshot": "snapshots/2026/2026-12-31.csv.gz",
+  "meta": "snapshots/2026/2026-12-31.meta.json",
+  "snapshot_bytes": 531643,
+  "snapshot_sha256": "1919410f2230488c0a3b2d0234a214fa0e4ad79ac1ccd5380deba9959eb11d65"
 }
